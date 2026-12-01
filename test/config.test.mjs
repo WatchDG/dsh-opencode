@@ -69,6 +69,7 @@ describe('config', () => {
       api: 'openai-completions',
       input: ['text'],
       enabled: true,
+      available: true,
     })
     const filled = normalizeModel({
       id: 'b',
@@ -87,6 +88,7 @@ describe('config', () => {
     assert.equal(filled.enabled, true)
     assert.deepEqual(normalizeModel({ id: 'e', api: 'openai-completions', input: ['image', 'text', 'image'] }).input, ['text', 'image'])
     assert.equal(normalizeModel({ id: 'd', api: 'openai-completions', enabled: false }).enabled, false)
+    assert.equal(normalizeModel({ id: 'd', api: 'openai-completions', available: false }).available, false)
     assert.deepEqual(normalizeModel({ id: 'c', api: 'google-generative-ai' }).api, 'google-generative-ai')
     assert.equal(normalizeModel({ id: 'c', api: 'acme-wire' }), undefined)
     assert.equal(normalizeModel({ id: 'a b', api: 'openai-completions' }), undefined)

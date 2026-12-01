@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { normalizeConfig } from '../lib/config.js'
+import { normalizeConfig, normalizeModel } from '../lib/config.js'
 import { planModelSettings, statusModel } from '../lib/model-settings.js'
 
 const settings = normalizeConfig({
@@ -42,12 +42,15 @@ describe('model settings', () => {
       api: 'openai-completions',
       source: 'opencode-go',
       enabled: true,
+      available: true,
       contextWindow: 1000000,
       maxTokens: 131072,
       input: ['text'],
       defaults: { contextWindow: 1000000, maxTokens: 131072, api: 'openai-completions', input: null },
     })
     assert.deepEqual(statusModel(settings.models[1]).defaults, null)
+    // An unavailable model is reported as stored, just flagged.
+    assert.equal(statusModel(normalizeModel({ id: 'gone', api: 'openai-completions', available: false })).available, false)
   })
 
   it('overrides one field and keeps the default snapshot', () => {

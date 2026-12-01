@@ -12,23 +12,35 @@
  * ONE provider route (`opencode-live`, display name "OpenCode") holding every
  * imported model, so the browser reads the live catalogue, lets the user choose
  * models and an interface for the ones whose wire protocol is unknown, posts the
- * selection, then curates which stored models the model picker shows.
+ * selection, then curates which stored models the model picker shows. A fresh
+ * catalogue arrives with nothing checked, so an import only carries what the
+ * user selected.
  *
  * Host contract (lib/plugin.js):
- *   GET  /opencode/catalogue -> { ok, fetched, models, unknown, presets }
+ *   GET  /opencode/catalogue -> { ok, fetched, models, unknown, presets, targets, warnings, availability }
  *     model  = { id, name, api|null, apiLabel|null, baseURL|null,
  *                contextWindow|null, maxTokens|null, input, source, resolved }
- *     preset = { api, label, baseURL }
+ *     targets = gateway route names in configured order; the source filter lists them
+ *     availability = { ok, available, unavailable, marked, restored, total } | null
+ *       A fetch marks stored models the gateways no longer advertise as
+ *       unavailable; they stay imported and are removed only through DELETE.
  *   POST /opencode/import    body { models: [{ id, name, api, baseURL?,
  *                              contextWindow?, maxTokens?, input?, source? }] }
- *                            -> { ok, imported, enabled, updated, removed, retired, models }
+ *                            -> { ok, imported, enabled, updated, kept, removed,
+ *                                 retired, models }
+ *                            Merges: a stored model the body does not name is
+ *                            kept untouched, never removed.
+ *   POST /opencode/delete    body { ids: string[] }
+ *                            -> { ok, deleted, deletedIds, names, enabled, total }
+ *                            The only operation that removes stored models.
  *   POST /opencode/enabled   body { enabled: string[] } -> { ok, enabled, disabled, total }
  *   POST /opencode/model     body { id, reset: true } | { id, contextWindow?, maxTokens?,
  *                                 api?, input? }   (input: ["text"|"image", …] or null)
  *                            -> { ok, model: <row in status.models shape> }
- *   GET  /opencode/status    -> { stored, enabledCount, models: [{ id, name, api, source, enabled,
- *                                 contextWindow, maxTokens, input, defaults }], registered, registeredAll,
- *                                 last, sample }
+ *   GET  /opencode/status    -> { stored, enabledCount, unavailableCount,
+ *                                 models: [{ id, name, api, source, enabled, available,
+ *                                 contextWindow, maxTokens, input, defaults }], registered,
+ *                                 registeredAll, last, sample }
  *
  * Same-origin, cookie-authenticated routes (the Host gate rejects unknown
  * browsers); no token header. Both POSTs carry a JSON body, so they also send
@@ -48,6 +60,7 @@ window.__ModuleLoader__.load({
     /** Authenticated Host routes (lib/plugin.js). */
     const CATALOGUE_PATH = '/opencode/catalogue'
     const IMPORT_PATH = '/opencode/import'
+    const DELETE_PATH = '/opencode/delete'
     const ENABLED_PATH = '/opencode/enabled'
     const MODEL_PATH = '/opencode/model'
     const STATUS_PATH = '/opencode/status'
@@ -73,11 +86,18 @@ window.__ModuleLoader__.load({
       unknownHint: 'Models without a recognized interface need one before they can be imported.',
       noPresets: 'The Host returned no interface presets, so models without a recognized interface cannot be imported.',
       selectAll: 'Select all', clearAll: 'Clear selection',
+      noneSelectedHint: 'Nothing is selected after a fetch; check the models you want to import.',
+      searchCatalogue: 'Search the fetched catalogue by name, id or interface',
+      clearSearch: 'Clear filters',
+      filterSource: 'Filter by source',
+      filterAllSources: 'All sources',
+      bulkOnVisible: 'Select all / clear act on the models the search shows.',
       import: 'Import selected', importing: 'Importing…',
       selected: 'selected', imported: 'Imported', updated: 'Updated', removed: 'Removed', retired: 'Retired',
+      kept: 'Kept', mergedHint: 'An import only adds and refreshes: models you leave unchecked stay imported.',
       registered: 'Registered', stored: 'Imported', importedModels: 'Imported models',
       enabled: 'Enabled', manage: 'Model management',
-      manageHint: 'Only enabled models appear in the model picker; disabled models stay imported. The source badge shows whether the model is routed through OpenCode Go.',
+      manageHint: 'Only enabled models appear in the model picker; disabled models stay imported, and so do models the gateway no longer offers. Deleting is manual: use the trash button on a row.',
       searchModels: 'Search by name or id',
       noMatches: 'No models match the search.',
       shown: 'shown',
@@ -86,6 +106,18 @@ window.__ModuleLoader__.load({
       filterAll: 'All sources',
       filterGo: 'Go only',
       filterZen: 'Zen only',
+      filterAvailability: 'Availability',
+      onlyAvailable: 'Available only',
+      onlyUnavailable: 'Unavailable only',
+      availableBadge: 'available',
+      unavailableBadge: 'unavailable',
+      unavailableHint: 'Unavailable: the gateway does not advertise this model in the latest fetch. It stays imported and can still be used; delete it manually if you no longer need it.',
+      unavailableCountLabel: 'unavailable',
+      deleteModel: 'Delete model',
+      delete: 'Delete', deleting: 'Deleting…',
+      deleteConfirm: 'Delete this model from the imported catalogue?',
+      deleteHint: 'Deleting removes the model from the imported catalogue; a later fetch can import it again.',
+      deleted: 'deleted', deletedStatus: 'Model deleted.',
       enableAll: 'Enable all', disableAll: 'Disable all',
       apply: 'Apply', applying: 'Applying…', applyFailed: 'Failed to apply:', applied: 'Enabled set updated.',
       noStored: 'No models imported yet.',
@@ -118,11 +150,18 @@ window.__ModuleLoader__.load({
       unknownHint: 'Моделям без распознанного интерфейса нужно выбрать интерфейс, иначе импорт невозможен.',
       noPresets: 'Хост не вернул пресеты интерфейсов, поэтому модели без распознанного интерфейса импортировать нельзя.',
       selectAll: 'Выбрать все', clearAll: 'Снять выбор',
+      noneSelectedHint: 'После получения каталога ничего не отмечено; отметьте модели, которые нужно импортировать.',
+      searchCatalogue: 'Поиск в полученном каталоге по названию, id или интерфейсу',
+      clearSearch: 'Сбросить фильтры',
+      filterSource: 'Фильтр по источнику',
+      filterAllSources: 'Все источники',
+      bulkOnVisible: '«Выбрать все» / «Снять выбор» действуют на показанные модели.',
       import: 'Импортировать выбранные', importing: 'Импортирую…',
       selected: 'выбрано', imported: 'Добавлено', updated: 'Обновлено', removed: 'Удалено', retired: 'Списано',
+      kept: 'Сохранено', mergedHint: 'Импорт только добавляет и обновляет: снятые с выбора модели остаются импортированными.',
       registered: 'Зарегистрировано', stored: 'Импортировано', importedModels: 'Импортированные модели',
       enabled: 'Включено', manage: 'Управление моделями',
-      manageHint: 'В выборе моделей видны только включённые; отключённые остаются импортированными. Метка источника показывает, идёт ли модель через OpenCode Go.',
+      manageHint: 'В выборе моделей видны только включённые; отключённые остаются импортированными, как и модели, которых больше нет в шлюзе. Удаление выполняется вручную кнопкой в строке модели.',
       searchModels: 'Поиск по названию или id',
       noMatches: 'Ничего не найдено.',
       shown: 'показано',
@@ -131,6 +170,18 @@ window.__ModuleLoader__.load({
       filterAll: 'Все источники',
       filterGo: 'Только Go',
       filterZen: 'Только Zen',
+      filterAvailability: 'Доступность',
+      onlyAvailable: 'Только доступные',
+      onlyUnavailable: 'Только недоступные',
+      availableBadge: 'доступна',
+      unavailableBadge: 'недоступна',
+      unavailableHint: 'Недоступна: шлюз не предлагает эту модель в последнем запросе каталога. Она остаётся импортированной и рабочей; удалите её вручную, если она больше не нужна.',
+      unavailableCountLabel: 'недоступно',
+      deleteModel: 'Удалить модель',
+      delete: 'Удалить', deleting: 'Удаляю…',
+      deleteConfirm: 'Удалить эту модель из импортированного каталога?',
+      deleteHint: 'Удаление убирает модель из импортированного каталога; следующим запросом каталога её можно импортировать снова.',
+      deleted: 'удалено', deletedStatus: 'Модель удалена.',
       enableAll: 'Включить все', disableAll: 'Отключить все',
       apply: 'Применить', applying: 'Применяю…', applyFailed: 'Не удалось применить:', applied: 'Набор включённых моделей обновлён.',
       noStored: 'Импортированных моделей пока нет.',
@@ -203,11 +254,19 @@ window.__ModuleLoader__.load({
 .oimp-manage{display:flex;flex-direction:column;gap:6px;padding-top:10px;border-top:.5px solid var(--dsw-alias-border-l1)}
 .oimp-manage-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .oimp-manage-list{display:flex;flex-direction:column;border:.5px solid var(--dsw-alias-border-l1);border-radius:6px;max-height:280px;overflow:auto}
-.oimp-manage-row{display:grid;grid-template-columns:22px minmax(0,1.1fr) minmax(0,0.9fr) 118px 46px 26px;gap:8px;align-items:center;padding:4px 8px;cursor:pointer}
+.oimp-manage-row{display:grid;grid-template-columns:22px minmax(0,1.1fr) minmax(0,0.9fr) 112px 46px 66px 26px 26px;gap:8px;align-items:center;padding:4px 8px;cursor:pointer}
 .oimp-manage-item{display:flex;flex-direction:column}
 .oimp-manage-item+.oimp-manage-item{border-top:.5px solid var(--dsw-alias-border-l1)}
 .oimp-manage-row input{margin:0;justify-self:center}
 .oimp-manage-row .oimp-badge{justify-self:start}
+.oimp-avail{justify-self:start;font-size:10px;line-height:14px;padding:1px 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:999px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.oimp-avail-missing{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-primary)}
+.oimp-row-missing .oimp-name{color:var(--dsw-alias-label-secondary)}
+.oimp-del{justify-self:center;width:24px;height:24px;padding:0;border:.5px solid transparent;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:1;cursor:pointer}
+.oimp-del:hover{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
+.oimp-del:disabled{cursor:default;opacity:.5}
+.oimp-del:focus-visible{outline:2px solid var(--dsw-alias-state-error-primary);outline-offset:0}
+.oimp-del-confirm{width:auto;padding:0 6px;border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary);font-size:10px}
 .oimp-manage-search{display:flex;align-items:center;gap:8px}
 .oimp-search-input{flex:1 1 auto;min-width:0;height:28px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit}
 .oimp-search-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
@@ -301,16 +360,24 @@ window.__ModuleLoader__.load({
     function modelEnabled(model) {
       return !(model !== null && typeof model === 'object' && model.enabled === false)
     }
+    /** A stored model is available unless the Host marked it missing from the catalogue. */
+    function modelAvailable(model) {
+      return !(model !== null && typeof model === 'object' && model.available === false)
+    }
     /** Interface text: known protocol name, then the raw id. */
     function apiText(value) {
       const api = typeof value === 'string' ? value : ''
       return API_LABELS[api] ?? api
     }
-    /** Per-model selection/interface state; every fetched model starts checked. */
+    /**
+     * Per-model selection/interface state. Every fetched model starts
+     * **unchecked**: a fresh fetch never re-imports existing models on its own,
+     * so the user picks exactly what the next import should add or refresh.
+     */
     function defaultDraft(model) {
       const window = numberOf(model?.contextWindow)
       return {
-        checked: true,
+        checked: false,
         api: typeof model?.api === 'string' ? model.api : '',
         context: window !== null && window > 0 ? String(Math.round(window)) : String(DEFAULT_CONTEXT),
       }
@@ -366,8 +433,10 @@ window.__ModuleLoader__.load({
       return {
         at: body.at ?? body.importedAt ?? body.finishedAt ?? body.syncedAt ?? source.at ?? null,
         fetched: numberOf(body.fetched), imported: numberOf(body.imported ?? body.added),
-        updated: numberOf(body.updated), removed: numberOf(body.removed), stored,
+        updated: numberOf(body.updated), removed: numberOf(body.removed),
+        kept: numberOf(body.kept), stored,
         enabledCount: numberOf(source.enabledCount ?? body.enabledCount ?? body.enabled),
+        unavailableCount: numberOf(source.unavailableCount),
         retired: Array.isArray(body.retired) ? body.retired.map((value) => String(value)) : [],
         models: Array.isArray(source.models) ? source.models : Array.isArray(body.models) ? body.models : [],
         /** `models` is the full stored list (status), not just the last import's rows. */
@@ -430,6 +499,16 @@ window.__ModuleLoader__.load({
         headers: { accept: 'application/json', 'content-type': 'application/json' },
         cache: 'no-store',
         body: JSON.stringify(payload),
+      })
+      return jsonBody(response)
+    }
+    /** Delete imported models — the only Host call that removes stored rows. */
+    async function postDelete(ids) {
+      const response = await fetch(DELETE_PATH, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ ids }),
       })
       return jsonBody(response)
     }
@@ -629,19 +708,27 @@ window.__ModuleLoader__.load({
     function ManageModels(props) {
       const t = props.t
       const applying = props.applying === true
+      const deleting = props.deleting === true
       const [query, setQuery] = React.useState('')
       const [sourceFilter, setSourceFilter] = React.useState('all')
+      const [availability, setAvailability] = React.useState('all')
       const [openId, setOpenId] = React.useState('')
+      const [confirmId, setConfirmId] = React.useState('')
       const needle = query.trim().toLowerCase()
       const hasQuery = needle.length > 0
       const sourceOf = (model) => (typeof model?.source === 'string' ? model.source : '')
+      const available = (model) => props.isAvailable(model) === true
       const matchesSource = (model) => sourceFilter === 'all' || sourceOf(model) === sourceFilter
+      const matchesAvailability = (model) =>
+        availability === 'all' || (availability === 'available' ? available(model) : !available(model))
       const matchesQuery = (model) => {
         const id = modelId(model).toLowerCase()
         const name = modelName(model).toLowerCase()
         return id.includes(needle) || name.includes(needle)
       }
-      const visible = props.models.filter((model) => matchesSource(model) && (!hasQuery || matchesQuery(model)))
+      const visible = props.models.filter(
+        (model) => matchesSource(model) && matchesAvailability(model) && (!hasQuery || matchesQuery(model)),
+      )
       /** Gateway label: a model routed through the Go subscription is marked Go. */
       const sourceLabel = (model) => {
         const source = sourceOf(model)
@@ -659,36 +746,67 @@ window.__ModuleLoader__.load({
         : visible.map((model) => {
             const id = modelId(model)
             const open = openId === id
+            const confirming = confirmId === id
             const enabled = props.isEnabled(model) === true
+            const present = available(model)
             const api = typeof model?.api === 'string' ? model.api : ''
             const source = sourceLabel(model)
+            const label = modelName(model)
             return h('div', { className: 'oimp-manage-item', key: id },
-              h('label', { className: 'oimp-manage-row' },
+              h('label', { className: `oimp-manage-row${present ? '' : ' oimp-row-missing'}` },
                 h('input', {
                   type: 'checkbox',
                   checked: enabled,
-                  disabled: applying,
-                  'aria-label': `${t('enabled')}: ${modelName(model)}`,
+                  disabled: applying || deleting,
+                  'aria-label': `${t('enabled')}: ${label}`,
                   onChange: () => props.onToggle(model),
                 }),
-                h('span', { className: 'oimp-name', title: id }, modelName(model)),
+                h('span', { className: 'oimp-name', title: id }, label),
                 h('code', { className: 'oimp-id', title: id }, id),
                 h('span', { className: 'oimp-badge', title: api }, api === '' ? '—' : apiText(api)),
                 h('span', { className: 'oimp-src-badge', title: `${t('source')}: ${source}` }, source),
+                h('span', {
+                  className: `oimp-avail${present ? '' : ' oimp-avail-missing'}`,
+                  title: present ? t('availableBadge') : t('unavailableHint'),
+                }, present ? t('availableBadge') : t('unavailableBadge')),
                 h('button', {
                   type: 'button',
                   className: 'oimp-gear',
                   title: t('settings'),
-                  'aria-label': `${t('settings')}: ${modelName(model)}`,
+                  'aria-label': `${t('settings')}: ${label}`,
                   'aria-expanded': open,
-                  disabled: applying,
+                  disabled: applying || deleting,
                   onClick: (event) => {
                     // The row is a <label>: never toggle the checkbox from the gear.
                     event.preventDefault()
                     event.stopPropagation()
                     toggleEditor(model)
                   },
-                }, '⚙')),
+                }, '⚙'),
+                // Deleting is a separate, explicit operation: the first click
+                // arms a confirmation, the second one deletes the row.
+                h('button', {
+                  type: 'button',
+                  className: `oimp-del${confirming ? ' oimp-del-confirm' : ''}`,
+                  title: t('deleteHint'),
+                  'aria-label': `${t('deleteModel')}: ${label}`,
+                  'aria-pressed': confirming,
+                  disabled: deleting,
+                  onClick: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    if (!confirming) {
+                      setConfirmId(id)
+                      return
+                    }
+                    setConfirmId('')
+                    props.onDelete(model)
+                  },
+                }, confirming ? t('delete') : '🗑')),
+              confirming
+                ? h('p', { className: 'oimp-hint', role: 'status' }, `${t('deleteConfirm')} ${t('deleteHint')}`)
+                : null,
+              present ? null : h('p', { className: 'oimp-hint' }, t('unavailableHint')),
               open ? h(ModelEditor, {
                 key: `${id}:editor`,
                 t,
@@ -730,6 +848,15 @@ window.__ModuleLoader__.load({
             h('option', { value: 'all' }, t('filterAll')),
             h('option', { value: 'opencode-go' }, t('filterGo')),
             h('option', { value: 'opencode' }, t('filterZen'))),
+          h('select', {
+            className: 'oimp-search-input oimp-source-filter',
+            value: availability,
+            'aria-label': t('filterAvailability'),
+            onChange: (event) => setAvailability(event?.target?.value ?? 'all'),
+          },
+            h('option', { value: 'all' }, t('filterAvailability')),
+            h('option', { value: 'available' }, t('onlyAvailable')),
+            h('option', { value: 'unavailable' }, t('onlyUnavailable'))),
           h('span', { className: 'oimp-shown' }, `${t('shown')}: ${countText(visible.length)} / ${countText(props.models.length)}`)),
         h('div', { className: 'oimp-manage-list', role: 'group', 'aria-label': t('manage') }, items),
         props.state !== null && props.state.status === 'failed'
@@ -737,6 +864,12 @@ window.__ModuleLoader__.load({
           : null,
         props.state !== null && props.state.status === 'done'
           ? h('p', { className: 'oimp-hint', role: 'status' }, t('applied'))
+          : null,
+        props.deleteState !== null && props.deleteState.status === 'failed'
+          ? h('p', { className: 'oimp-error', role: 'alert' }, `${t('applyFailed')} ${props.deleteState.error}`)
+          : null,
+        props.deleteState !== null && props.deleteState.status === 'done'
+          ? h('p', { className: 'oimp-hint', role: 'status' }, t('deletedStatus'))
           : null)
     }
 
@@ -757,6 +890,11 @@ window.__ModuleLoader__.load({
       const [importState, setImportState] = React.useState({ status: 'idle', error: null, result: null })
       const [enabledDraft, setEnabledDraft] = React.useState({})
       const [enableState, setEnableState] = React.useState({ status: 'idle', error: null, result: null })
+      const [deleteState, setDeleteState] = React.useState({ status: 'idle', error: null, result: null })
+      // Catalogue search box: filters the fetched list by name, id or interface.
+      const [query, setQuery] = React.useState('')
+      // Catalogue source filter: `all`, or one gateway route name.
+      const [sourceFilter, setSourceFilter] = React.useState('all')
 
       /** Adopt a Host report: mirror it locally so the card survives a 404 later.
        * A report without a timestamp keeps the stored one (age survives restarts). */
@@ -832,7 +970,13 @@ window.__ModuleLoader__.load({
         setImportState({ status: 'idle', error: null, result: null })
         setDraft({})
         fetchCatalogue()
-          .then((payload) => { setCatalogue({ status: 'ready', error: null, data: payload }); setDraft(initialDraft(payload)) })
+          .then((payload) => {
+            setCatalogue({ status: 'ready', error: null, data: payload })
+            setDraft(initialDraft(payload))
+            // The fetch also re-marks stored models the gateways no longer
+            // advertise, so re-read the canonical store to show that flag.
+            if (payload?.availability !== null && payload?.availability !== undefined) refreshStatus()
+          })
           .catch((error) => setCatalogue({ status: 'failed', error: errorText(error), data: null }))
       }
 
@@ -865,16 +1009,57 @@ window.__ModuleLoader__.load({
       const resolvedCount = models.filter((model) => isResolved(model)).length
       const unknownCount = models.length - resolvedCount
 
+      // Search and the source filter narrow the fetched catalogue only; the
+      // selection state stays global, so a hidden row keeps its checkbox and
+      // Import still sends every checked model.
+      const needle = query.trim().toLowerCase()
+      const hasQuery = needle.length > 0
+      const matchesQuery = (model) => {
+        if (!hasQuery) return true
+        const id = modelId(model).toLowerCase()
+        const name = modelName(model).toLowerCase()
+        const api = String(model.api ?? '')
+        const label = apiText(api).toLowerCase()
+        return id.includes(needle) || name.includes(needle) || api.toLowerCase().includes(needle) || label.includes(needle)
+      }
+      const matchesSource = (model) => sourceFilter === 'all' || String(model?.source ?? '') === sourceFilter
+      const visibleModels = models.filter((model) => matchesQuery(model) && matchesSource(model))
+      /**
+       * Sources offered by the catalogue filter: the configured gateway order
+       * first (so Go precedes Zen even when only Zen answered), then any extra
+       * route name the catalogue actually carries.
+       */
+      const catalogueSources = (() => {
+        const present = new Set(models.map((model) => String(model?.source ?? '')).filter((source) => source !== ''))
+        const ordered = (Array.isArray(cat?.targets) ? cat.targets.map(String) : []).filter((source) => present.has(source))
+        for (const source of present) if (!ordered.includes(source)) ordered.push(source)
+        return ordered
+      })()
+      const filtered = hasQuery || sourceFilter !== 'all'
+      const clearFilters = () => {
+        setQuery('')
+        setSourceFilter('all')
+      }
+      /** Gateway label of a route name; unknown routes show as they are. */
+      const routeLabel = (source) => {
+        if (source === 'opencode-go') return t('sourceGo')
+        if (source === 'opencode') return t('sourceZen')
+        return source
+      }
+
       /** Selection state of one row (the draft map may not be populated yet). */
       const entryFor = (model) => draft[rowKey(model)] ?? defaultDraft(model)
       const setEntry = (model, patch) => {
         const key = rowKey(model)
         setDraft((previous) => ({ ...previous, [key]: { ...(previous[key] ?? defaultDraft(model)), ...patch } }))
       }
+      /** Select/clear the rows the search currently shows. */
       const toggleAll = (checked) => {
         setDraft((previous) => {
           const next = { ...previous }
-          for (const model of models) next[rowKey(model)] = { ...(next[rowKey(model)] ?? defaultDraft(model)), checked }
+          for (const model of visibleModels) {
+            next[rowKey(model)] = { ...(next[rowKey(model)] ?? defaultDraft(model)), checked }
+          }
           return next
         })
       }
@@ -899,6 +1084,10 @@ window.__ModuleLoader__.load({
       }
       const enabledNow = storedModels.filter(isEnabled).length
       const enabledTotal = storedModels.length > 0 ? enabledNow : numberOf(report?.enabledCount)
+      const unavailableTotal =
+        storedModels.length > 0
+          ? storedModels.filter((model) => !modelAvailable(model)).length
+          : numberOf(report?.unavailableCount)
       const enabledDirty = storedModels.some((model) => isEnabled(model) !== modelEnabled(model))
       const toggleEnabled = (model) => {
         const id = modelId(model)
@@ -920,6 +1109,21 @@ window.__ModuleLoader__.load({
       /** Re-read the canonical status after a model overlay write. */
       const refreshStatus = () => {
         fetchStatus().then((status) => { if (status !== null) remember(status, true) }).catch(() => {})
+      }
+      /**
+       * Delete one stored model. The only call that removes rows; an import and
+       * a catalogue fetch never do.
+       */
+      const removeModel = (model) => {
+        const id = modelId(model)
+        if (id === '' || deleteState.status === 'deleting') return
+        setDeleteState({ status: 'deleting', error: null, result: null })
+        postDelete([id])
+          .then((payload) => {
+            setDeleteState({ status: 'done', error: null, result: payload })
+            refreshStatus()
+          })
+          .catch((error) => setDeleteState({ status: 'failed', error: errorText(error), result: null }))
       }
       /** POST the exact enabled id set, then re-read the canonical status. */
       const applyEnabled = () => {
@@ -964,10 +1168,10 @@ window.__ModuleLoader__.load({
           { className: 'oimp-meta' },
           h('span', null, `${t('lastImport')}: ${when ?? t('never')}`),
           knownCounts
-            ? h('span', null, `${t('imported')} ${countText(report.imported)} · ${t('updated')} ${countText(report.updated)} · ${t('removed')} ${countText(report.removed)}`)
+            ? h('span', null, `${t('imported')} ${countText(report.imported)} · ${t('updated')} ${countText(report.updated)}${report.kept !== null ? ` · ${t('kept')} ${countText(report.kept)}` : ''}`)
             : null,
           storedTotal !== null
-            ? h('span', null, `${t('stored')}: ${countText(storedTotal)}${enabledTotal !== null ? ` · ${t('enabled')}: ${countText(enabledTotal)}` : ''}`)
+            ? h('span', null, `${t('stored')}: ${countText(storedTotal)}${enabledTotal !== null ? ` · ${t('enabled')}: ${countText(enabledTotal)}` : ''}${unavailableTotal !== null && unavailableTotal > 0 ? ` · ${t('unavailableCountLabel')}: ${countText(unavailableTotal)}` : ''}`)
             : registered.length > 0 ? h('span', null, `${t('registered')}: ${registered.length}`) : null,
         ),
         catalogue.status === 'failed'
@@ -986,6 +1190,39 @@ window.__ModuleLoader__.load({
           : null,
         browse && models.length === 0 ? h('p', { className: 'oimp-hint' }, t('empty')) : null,
         browse && models.length > 0
+          ? h('div', { className: 'oimp-manage-search' },
+              h('input', {
+                type: 'search',
+                className: 'oimp-search-input',
+                value: query,
+                placeholder: t('searchCatalogue'),
+                'aria-label': t('searchCatalogue'),
+                spellCheck: false,
+                disabled: busy,
+                onChange: (event) => setQuery(event?.target?.value ?? ''),
+              }),
+              catalogueSources.length > 1 || (catalogueSources.length === 1 && catalogueSources[0] !== 'opencode-go')
+                ? h('select', {
+                    className: 'oimp-search-input oimp-source-filter',
+                    value: sourceFilter,
+                    'aria-label': t('filterSource'),
+                    title: t('filterSource'),
+                    disabled: busy,
+                    onChange: (event) => setSourceFilter(event?.target?.value ?? 'all'),
+                  },
+                    h('option', { value: 'all' }, t('filterAllSources')),
+                    catalogueSources.map((source) =>
+                      h('option', { value: source, key: source }, `${t('source')}: ${routeLabel(source)}`)))
+                : null,
+              h('span', { className: 'oimp-shown' }, `${t('shown')}: ${countText(visibleModels.length)} / ${countText(models.length)} · ${t('selected')}: ${countText(selected.length)}`),
+              filtered
+                ? button(t('clearSearch'), { quiet: true, disabled: busy, onClick: clearFilters })
+                : null)
+          : null,
+        browse && models.length > 0 && visibleModels.length === 0
+          ? h('p', { className: 'oimp-hint', role: 'status' }, t('noMatches'))
+          : null,
+        browse && models.length > 0
           ? h(
               'div',
               { className: 'oimp-table', role: 'group', 'aria-label': t('model') },
@@ -998,7 +1235,7 @@ window.__ModuleLoader__.load({
                 h('span', null, t('context')),
                 h('span', null, t('source')),
               ),
-              models.map((model) => {
+              visibleModels.map((model) => {
                 const entry = entryFor(model)
                 const resolved = isResolved(model)
                 const name = modelName(model)
@@ -1064,6 +1301,7 @@ window.__ModuleLoader__.load({
         browse && unknown.length > 0
           ? h('p', { className: 'oimp-hint' }, `${t('unknown')}: ${unknown.slice(0, 8).join(', ')}${unknown.length > 8 ? '…' : ''}`)
           : null,
+        browse && models.length > 0 ? h('p', { className: 'oimp-hint' }, t('mergedHint')) : null,
         browse && models.length > 0 ? h('p', { className: 'oimp-hint' }, t('enabledHint')) : null,
         browse && models.length > 0
           ? h(
@@ -1072,9 +1310,10 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'oimp-meta' },
-                h('span', null, `${t('selected')}: ${selected.length}`),
-                selected.length === 0 ? h('span', null, t('noSelection')) : null,
-                missing.length > 0 ? h('span', null, t('needsInterface')) : null,
+                h('span', null, `${t('selected')}: ${selected.length}${hasQuery ? ` / ${t('shown')} ${visibleModels.length}` : ''}`),
+                hasQuery ? h('span', null, t('bulkOnVisible')) : null,
+                selected.length === 0 ? h('span', null, t('noneSelectedHint')) : null,
+                selected.length > 0 && missing.length > 0 ? h('span', null, t('needsInterface')) : null,
               ),
               h(
                 'div',
@@ -1099,7 +1338,7 @@ window.__ModuleLoader__.load({
               { className: 'oimp-grid', role: 'status', 'aria-label': t('done') },
               h(Cell, { label: t('imported'), value: countText(numberOf(importState.result?.imported ?? importState.result?.added)) }),
               h(Cell, { label: t('updated'), value: countText(numberOf(importState.result?.updated)) }),
-              h(Cell, { label: t('removed'), value: countText(numberOf(importState.result?.removed)) }),
+              h(Cell, { label: t('kept'), value: countText(numberOf(importState.result?.kept)) }),
               h(Cell, { label: t('retired'), value: countText(retired.length) }),
             )
           : null,
@@ -1116,13 +1355,17 @@ window.__ModuleLoader__.load({
               t,
               models: storedModels,
               isEnabled,
+              isAvailable: modelAvailable,
               onToggle: toggleEnabled,
               onEnableAll: (subset) => setAllEnabled(true, subset),
               onDisableAll: (subset) => setAllEnabled(false, subset),
               onApply: applyEnabled,
+              onDelete: removeModel,
               applying: enableState.status === 'applying',
+              deleting: deleteState.status === 'deleting',
               dirty: enabledDirty,
               state: enableState,
+              deleteState,
               onRefresh: refreshStatus,
             })
           : report !== null && numberOf(report.stored) === 0

@@ -1,6 +1,6 @@
 {
   "name": "dsh-opencode",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "OpenCode provider for DeepSeek Harness 0.2.2: one plugin-owned LLM provider with a Models-page import dialog that reads the live OpenCode catalogue, prefills each model's interface and context window, dispatches mixed wire protocols (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Generative AI) while routing each conversation by its session, and forwards attached images to image-capable models.",

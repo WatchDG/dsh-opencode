@@ -16,8 +16,12 @@
  *    gateway catalogue (`GET /opencode/catalogue`), prefills each model's
  *    interface and context window from the shipped pi-ai catalogue or from
  *    models.dev, and asks the user to choose an interface only for models no
- *    metadata describes. `POST /opencode/import` stores the selection on the
- *    plugin's own row; the adapter serves it immediately.
+ *    metadata describes. `POST /opencode/import` merges the selection into the
+ *    store on the plugin's own row; the adapter serves it immediately. An import
+ *    never deletes: a stored model the selection does not name is kept, and a
+ *    model the catalogue no longer advertises is only flagged as unavailable.
+ *    Deleting is the separate `POST /opencode/delete` the card's trash button
+ *    calls.
  * 3. **`x-opencode-session` on every request.** OpenCode Go rejects inference
  *    without it (400 MissingSessionID), including calls the harness makes
  *    without a session id; the adapter always sends the configured value.
@@ -43,7 +47,8 @@
  *   requestImageMaxPixels number  pixel budget of one image sent to the model
  *   requestImageMaxBytes  number  encoded-byte budget of one image
  *   maxRequestImageBytes  number  base64 budget of all images in one request (0 disables)
- *   models            array     imported model store (written by the dialog)
+ *   models            array     imported model store (written by the dialog;
+ *                               rows carry `enabled`, `available` and `defaults`)
  */
 
 import { Config } from './lib/config.js'

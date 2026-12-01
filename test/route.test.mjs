@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { CATALOGUE_PATH, ENABLED_PATH, IMPORT_PATH, MODEL_PATH, STATUS_PATH, imageAccessResolver, mount } from '../lib/plugin.js'
+import { CATALOGUE_PATH, DELETE_PATH, ENABLED_PATH, IMPORT_PATH, MODEL_PATH, STATUS_PATH, imageAccessResolver, mount } from '../lib/plugin.js'
 
 const PI_AI = '@deepseek-ai/dsh-llm-pi-ai'
 
@@ -178,7 +178,7 @@ describe('host routes', () => {
     rmSync(cacheDir, { recursive: true, force: true })
   })
 
-  it('registers one provider route, its directory entry and five endpoints', () => {
+  it('registers one provider route, its directory entry and six endpoints', () => {
     const { adapters, directories, routes } = harness()
     assert.deepEqual(adapters.map((entry) => entry.providers), [['opencode-live']])
     assert.equal(directories.length, 1)
@@ -186,7 +186,7 @@ describe('host routes', () => {
     assert.equal(directories[0].settingsNs, 'include:opencode')
     assert.deepEqual(
       routes.map((route) => route.path).sort(),
-      [CATALOGUE_PATH, ENABLED_PATH, IMPORT_PATH, MODEL_PATH, STATUS_PATH].sort(),
+      [CATALOGUE_PATH, DELETE_PATH, ENABLED_PATH, IMPORT_PATH, MODEL_PATH, STATUS_PATH].sort(),
     )
   })
 
@@ -253,6 +253,8 @@ describe('host routes', () => {
         'anthropic-messages',
         'google-generative-ai',
       ])
+      // The dialog's source filter lists the configured gateway order.
+      assert.deepEqual(body.targets, ['opencode-go', 'opencode'])
     } finally {
       restore()
     }
@@ -297,6 +299,8 @@ describe('host routes', () => {
     const body = JSON.parse(res.body)
     assert.equal(body.ok, true)
     assert.equal(body.imported, 2)
+    assert.equal(body.kept, 0)
+    assert.equal(body.removed, 0)
     assert.equal(body.total, 2)
     assert.equal(body.enabled, 2)
     assert.equal(body.registered, true)
@@ -323,6 +327,151 @@ describe('host routes', () => {
       statusBody.models.map((model) => `${model.id}:${model.source}`),
       ['glm-5.2:opencode-go', 'brand-new-model:opencode-go'],
     )
+  })
+
+  it('keeps previously imported models that a new import does not name', async () => {
+    const { config, routes, adapters } = harness()
+    const post = async (path, body) => {
+      const route = routes.find((candidate) => candidate.path === path)
+      const res = mockResponse()
+      await route.handler(
+        {
+          method: 'POST',
+          headers: {},
+          async *[Symbol.asyncIterator]() {
+            yield Buffer.from(JSON.stringify(body))
+          },
+        },
+        res,
+      )
+      return { status: res.statusCode, body: res.body === '' ? null : JSON.parse(res.body) }
+    }
+
+    await post(IMPORT_PATH, {
+      models: [
+        { id: 'glm-5.2', name: 'GLM-5.2', api: 'openai-completions', source: 'opencode-go' },
+        { id: 'mimo-v2.5', name: 'MiMo 2.5', api: 'openai-completions', source: 'opencode' },
+      ],
+    })
+    // A second import that leaves mimo-v2.5 out must not delete it.
+    const second = await post(IMPORT_PATH, {
+      models: [{ id: 'glm-5.2', name: 'GLM-5.2', api: 'openai-completions', source: 'opencode-go', contextWindow: 1000000 }],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(second.body.imported, 0)
+    assert.equal(second.body.updated, 1)
+    assert.equal(second.body.kept, 1)
+    assert.equal(second.body.removed, 0)
+    assert.equal(second.body.total, 2)
+    assert.deepEqual(config.models.map((model) => model.id), ['glm-5.2', 'mimo-v2.5'])
+    assert.deepEqual(
+      (await adapters[0].adapter.listModels('opencode-live')).map((model) => model.id),
+      ['glm-5.2', 'mimo-v2.5'],
+    )
+  })
+
+  it('marks a stored model the fetch no longer advertises as unavailable instead of deleting it', async () => {
+    const { config, routes, adapters } = harness()
+    const post = async (path, body) => {
+      const route = routes.find((candidate) => candidate.path === path)
+      const res = mockResponse()
+      await route.handler(
+        {
+          method: 'POST',
+          headers: {},
+          async *[Symbol.asyncIterator]() {
+            yield Buffer.from(JSON.stringify(body))
+          },
+        },
+        res,
+      )
+      return { status: res.statusCode, body: res.body === '' ? null : JSON.parse(res.body) }
+    }
+    await post(IMPORT_PATH, {
+      models: [
+        { id: 'glm-5.2', name: 'GLM-5.2', api: 'openai-completions', source: 'opencode-go' },
+        { id: 'retired-model', name: 'Retired', api: 'openai-completions', source: 'opencode-go' },
+      ],
+    })
+
+    const restore = stubFetch()
+    try {
+      const route = routes.find((candidate) => candidate.path === CATALOGUE_PATH)
+      const res = mockResponse()
+      await route.handler({ method: 'GET', headers: {}, url: `${CATALOGUE_PATH}?refresh=1` }, res)
+      assert.equal(res.statusCode, 200)
+      const body = JSON.parse(res.body)
+      // The live listing still advertises glm-5.2, so only the other stored id is marked.
+      assert.equal(body.availability.ok, true)
+      assert.deepEqual(body.availability.marked, ['retired-model'])
+      assert.equal(body.availability.unavailable, 1)
+    } finally {
+      restore()
+    }
+
+    // Nothing was deleted: the rows stay, keep their interface and stay enabled,
+    // and the provider still serves them.
+    assert.deepEqual(config.models.map((model) => model.id), ['glm-5.2', 'retired-model'])
+    assert.equal(config.models.find((model) => model.id === 'retired-model').available, false)
+    assert.equal(config.models.find((model) => model.id === 'glm-5.2').available, true)
+    assert.equal(config.models.every((model) => model.enabled === true), true)
+    assert.equal(config.models.find((model) => model.id === 'retired-model').api, 'openai-completions')
+    assert.deepEqual(
+      (await adapters[0].adapter.listModels('opencode-live')).map((model) => model.id),
+      ['glm-5.2', 'retired-model'],
+    )
+
+    const statusRoute = routes.find((candidate) => candidate.path === STATUS_PATH)
+    const statusRes = mockResponse()
+    await statusRoute.handler({ method: 'GET', headers: {}, url: STATUS_PATH }, statusRes)
+    const status = JSON.parse(statusRes.body)
+    assert.equal(status.unavailableCount, 1)
+    assert.equal(status.models.find((model) => model.id === 'retired-model').available, false)
+  })
+
+  it('deletes only the models the card names, and that is the only removal path', async () => {
+    const { config, routes, adapters } = harness()
+    const post = async (path, body) => {
+      const route = routes.find((candidate) => candidate.path === path)
+      const res = mockResponse()
+      await route.handler(
+        {
+          method: 'POST',
+          headers: {},
+          async *[Symbol.asyncIterator]() {
+            yield Buffer.from(JSON.stringify(body))
+          },
+        },
+        res,
+      )
+      return { status: res.statusCode, body: res.body === '' ? null : JSON.parse(res.body) }
+    }
+    await post(IMPORT_PATH, {
+      models: [
+        { id: 'glm-5.2', name: 'GLM-5.2', api: 'openai-completions', source: 'opencode-go' },
+        { id: 'mimo-v2.5', name: 'MiMo 2.5', api: 'openai-completions', source: 'opencode' },
+        { id: 'qwen3.7-max', name: 'Qwen3.7 Max', api: 'anthropic-messages', source: 'opencode-go' },
+      ],
+    })
+
+    const deleted = await post(DELETE_PATH, { ids: ['mimo-v2.5'] })
+    assert.equal(deleted.status, 200)
+    assert.equal(deleted.body.ok, true)
+    assert.equal(deleted.body.deleted, 1)
+    assert.deepEqual(deleted.body.deletedIds, ['mimo-v2.5'])
+    assert.equal(deleted.body.total, 2)
+    assert.deepEqual(config.models.map((model) => model.id), ['glm-5.2', 'qwen3.7-max'])
+    assert.deepEqual(
+      (await adapters[0].adapter.listModels('opencode-live')).map((model) => model.id),
+      ['glm-5.2', 'qwen3.7-max'],
+    )
+
+    // Unknown, empty and malformed bodies are refused with 400.
+    assert.equal((await post(DELETE_PATH, { ids: ['missing-model'] })).status, 400)
+    assert.equal((await post(DELETE_PATH, { ids: ['missing-model'] })).body.code, 'INVALID_DELETE')
+    assert.equal((await post(DELETE_PATH, { ids: [] })).status, 400)
+    assert.equal((await post(DELETE_PATH, {})).status, 400)
+    assert.deepEqual(config.models.map((model) => model.id), ['glm-5.2', 'qwen3.7-max'])
   })
 
   it('enables exactly the chosen imported models and hides the rest', async () => {

@@ -1,4 +1,49 @@
-﻿# Changelog
+# Changelog
+
+## 0.5.0
+
+Import is now additive, deleting a model is an operation of its own, and the
+fetched catalogue starts empty and can be searched and filtered by source.
+
+- **A fetch selects nothing.** Every row of a freshly fetched catalogue arrives
+  unchecked, so an import only carries the models the user checked in that
+  dialog; nothing is re-sent by default. The footer says so
+  (*nothing is selected after a fetch*) and Import stays disabled until at least
+  one row is checked. *Select all* still checks everything the search shows.
+- **The fetched model list has a search box and a source filter.** The search
+  filters the live catalogue by model name, id or interface name; the source
+  select narrows it to one gateway (all / Go / Zen, in the configured `targets`
+  order, and the ids are read from the fetch itself, so a profile with custom
+  targets still gets its own entries). Both combine and **Clear filters** resets
+  them. The toolbar shows `shown / total · selected`.
+  *Select all / Clear selection* act on the rows the filters currently show, so
+  one family can be selected at a time; the checked set itself stays global — a
+  filtered-out row keeps its checkbox and Import still sends every checked model.
+  A query that matches nothing renders an empty-state hint.
+  `GET /opencode/catalogue` now also returns `targets`.
+- **An import never removes a model.** `POST /opencode/import` merges the
+  submitted rows into the stored catalogue: a named model is added or refreshed
+  in place, and every stored model the submission does not name keeps its
+  interface, capacities, overrides and enabled flag untouched. Previously the
+  import replaced the whole store, so unchecking a model in the dialog silently
+  deleted it. The report now says `imported` / `updated` / `kept` and always
+  states `removed: 0`.
+- **A model the gateway stops advertising is marked unavailable, not deleted.**
+  A catalogue fetch that reached at least one gateway records the advertised ids
+  on the stored rows (`available`, default `true`). A stored model the listing
+  omits stays imported, stays enabled and stays callable — only its flag flips —
+  so a temporary listing or entitlement change cannot empty the model picker. A
+  later fetch that advertises the id again restores the flag. The card shows a
+  per-row availability badge, a counter, an availability filter (all / available
+  only / unavailable only) and an explanatory hint on unavailable rows.
+- **`POST /opencode/delete`** body `{ ids: string[] }` →
+  `{ ok, deleted, deletedIds, names, enabled, total }` is the only call that
+  removes stored models. The card exposes it as a per-row trash button that arms
+  a confirmation before deleting; nothing else deletes.
+- `GET /opencode/status` reports `available` on every stored row and an
+  `unavailableCount`; the last-import report carries `kept`.
+- Tests: 89 (was 83), covering the merge semantics, the availability marking and
+  restore, and the delete endpoint including its 400 answers.
 
 ## 0.4.0
 

@@ -1,4 +1,4 @@
-﻿# dsh-opencode
+# dsh-opencode
 
 One live **OpenCode** provider for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
@@ -60,13 +60,21 @@ stored.
    whose interface could not be determined require a choice (presets: OpenAI Chat
    Completions / OpenAI Responses / Anthropic Messages / Google Generative AI)
    and a context window (default 1000000) before the import button unlocks.
-   Uncheck anything you do not want.
+   **A fresh fetch selects nothing**: check the models you want to add or refresh,
+   so importing never re-sends models you did not look at. A **search box** above
+   the list filters the fetched catalogue by model name, id or interface, and a
+   **source filter** next to it narrows the list to one gateway (All sources /
+   Go / Zen, in the configured `targets` order); both combine, and **Clear
+   filters** resets them. *Select all / Clear selection* act on the rows the
+   filters show, while the checked set itself stays global (a filtered-out row
+   keeps its checkbox, and Import still sends every checked model).
 4. Press **Импортировать выбранные / Import selected**. Imported models are
    **enabled** by default; the card then shows *Импортировано N · включено M* and a
    manage list where every model can be switched on or off. Only enabled models
    are offered by the provider, so the picker stays exactly as long as you want
    it to be. The manage list has a **search by name or id** field, a **source
-   filter** (All / Go / Zen) and a per-model source badge, so you can see whether
+   filter** (All / Go / Zen), an **availability filter** (all / available only /
+   unavailable only) and a per-model source badge, so you can see whether
    an enabled model is routed through the OpenCode Go subscription or through
    Zen — and curate one family at a time: *Enable all / Disable all* act on the
    rows currently visible. Each model also has a **gear button**: it opens an
@@ -79,6 +87,19 @@ stored.
 5. Disabling a model keeps it imported (its metadata and interface stay stored),
    so re-enabling it later needs no re-import.
 
+Import is **additive**: models you leave unchecked in the dialog stay imported
+and keep their settings, so a second import only adds and refreshes. Removing a
+model is a separate operation — the **trash button** on a manage row, which asks
+for confirmation first. Nothing else deletes.
+
+When a catalogue fetch finds that a gateway no longer advertises a stored model,
+that model is marked **unavailable** (badge, counter and filter in the manage
+list) rather than removed: it keeps its stored interface, capacities and
+overrides, stays enabled and remains callable, so a temporary listing failure or
+an entitlement change cannot silently empty your picker. Fetching again restores
+the badge as soon as the model is advertised again. Deleting an unavailable model
+is still up to you.
+
 `GET /opencode/status` (also shown in the card) reports the last import, the
 stored and enabled model counts, the live registration state, and a capability
 probe of the first enabled model.
@@ -90,8 +111,8 @@ probe of the first enabled model.
 | `lib/catalogue.js` | Fetches both gateways, deduplicates by id (first target wins), filters internal ids, resolves each model: shipped pi-ai catalogue → models.dev → unresolved (dialog asks). Gemini models such as `gemini-4-argon` resolve to Google Generative AI like any other protocol instead of being dropped. |
 | `lib/adapter.js` | The plugin's LLM adapter: one provider route, mixed protocols. Streaming is delegated to pi-ai's shipped OpenCode provider, so per-model protocol dispatch, compatibility quirks and the session-header wrapper are reused. Converts the harness conversation to a pi-ai context and the pi-ai event stream back to harness StreamChunks; a response whose final tool-call arguments did not parse is refused with `MALFORMED_RESPONSE` instead of running a tool with empty `{}` arguments. |
 | `lib/images.js` | Image projection for that adapter: turns durable image references into route-sized request versions through the mounted attachment service, renders the model-facing handle text, accounts the per-request base64 budget, and builds the `IMAGE_OFFLOAD_REQUIRED` failure the harness answers by offloading the oldest images. |
-| `lib/import-store.js` | Validates the dialog's selection, fills missing endpoints from the gateway + protocol preset, and diffs it against the stored catalogue (imported / updated / removed). |
-| `lib/plugin.js` | Registers the adapter and the configurable-provider directory entry, applies imports through the settings seam, retires the shipped routes, and serves `/opencode/catalogue`, `/opencode/import`, `/opencode/status`. |
+| `lib/import-store.js` | Validates the dialog's selection, fills missing endpoints from the gateway + protocol preset, and merges it into the stored catalogue (imported / updated / kept) — an import never deletes. Also plans the two separate maintenance operations: marking models the catalogue no longer advertises as unavailable, and deleting the models the user names. |
+| `lib/plugin.js` | Registers the adapter and the configurable-provider directory entry, applies imports through the settings seam, retires the shipped routes, records availability on a catalogue fetch, and serves `/opencode/catalogue`, `/opencode/import`, `/opencode/delete`, `/opencode/enabled`, `/opencode/model` and `/opencode/status`. |
 | `client.js` | The Models-card import wizard (RU/EN). |
 
 Protocols are resolved while fetching: the shipped catalogue states a model's
@@ -176,7 +197,7 @@ All fields are optional and live; `models` is written by the import dialog.
     requestImageMaxPixels: 4194304  # pixel budget of one image sent to the model
     requestImageMaxBytes: 1048576   # encoded-byte budget of one image
     maxRequestImageBytes: 20971520  # base64 budget of all images in one request; 0 disables offloading
-    models: []                    # imported store (dialog-managed; rows carry `enabled` and `defaults`)
+    models: []                    # imported store (dialog-managed; rows carry `enabled`, `available` and `defaults`)
 ```
 
 The `endpoints` block follows pi-ai 1.3.0's canonical gateway roots. The legacy
@@ -190,14 +211,23 @@ context and 128,000 output tokens.
 Same-origin, cookie-authenticated routes:
 
 - `GET /opencode/catalogue?refresh=1` →
-  `{ ok, fetched, resolved, models, unknown, presets, warnings }`; a model row is
-  `{ id, name, api|null, apiLabel|null, baseURL|null, contextWindow|null,
-  maxTokens|null, input, source, resolved, suggestedApi }`.
+  `{ ok, fetched, resolved, models, unknown, presets, targets, warnings, availability }`; a
+  model row is `{ id, name, api|null, apiLabel|null, baseURL|null,
+  contextWindow|null, maxTokens|null, input, source, resolved, suggestedApi }`.
+  A fetch that reached at least one gateway also reconciles the store:
+  `availability = { ok, available, unavailable, marked, restored, total }` names
+  the stored models it marked unavailable and those it restored. With every
+  gateway failing, the stored flags are left as they are.
 - `POST /opencode/import` body `{ models: [{ id, name, api, baseURL?,
   contextWindow?, maxTokens?, input?, source?, enabled? }] }` →
-  `{ ok, imported, updated, removed, total, enabled, skipped, retired,
-  registered, models, importedAt }`. A new row is enabled unless it states
+  `{ ok, imported, updated, kept, removed, total, enabled, skipped, retired,
+  registered, models, importedAt }`. The rows are **merged** into the store: a
+  named id is added or refreshed, every other stored model is kept untouched, and
+  `removed` is always `0`. A new row is enabled unless it states
   `enabled: false`; a previously disabled id stays disabled.
+- `POST /opencode/delete` body `{ ids: string[] }` →
+  `{ ok, deleted, deletedIds, names, enabled, total }` — the only operation that
+  removes stored models. Unknown ids are refused with 400 `INVALID_DELETE`.
 - `POST /opencode/enabled` body `{ enabled: string[] }` — the exact set of model
   ids that should be offered by the provider →
   `{ ok, enabled, disabled, total }`. Everything imported but not listed becomes
@@ -209,14 +239,14 @@ Same-origin, cookie-authenticated routes:
   `baseURL` from the gateway root; `input` is a non-empty list of `text` and/or
   `image`). Returns `{ ok, model }` with the row in status shape.
 - `GET /opencode/status` → provider state, the full stored model list with
-  `source`, `enabled`, effective `contextWindow` / `maxTokens`, `input` (what the
-  model accepts: `text`, `image` or both) and the `defaults` snapshot,
-  `stored` / `enabledCount`, registered provider ids, a resolved sample
-  of the first enabled model, and the last import.
+  `source`, `enabled`, `available`, effective `contextWindow` / `maxTokens`,
+  `input` (what the model accepts: `text`, `image` or both) and the `defaults`
+  snapshot, `stored` / `enabledCount` / `unavailableCount`, registered provider
+  ids, a resolved sample of the first enabled model, and the last import.
 
 ## Verification
 
-- `npm test` — 83 unit tests, no network.
+- `npm test` — 89 unit tests, no network.
 - Live probe of the adapter (one provider, real OpenCode Go key): OpenAI Chat
   Completions (`glm-5.2`), Anthropic Messages (`claude-haiku-5-5`) and OpenAI
   Responses (`gpt-6-luna`) all streamed successfully. The adapter now serves
@@ -242,6 +272,10 @@ Same-origin, cookie-authenticated routes:
   still rejected with `UNSUPPORTED_CONTENT`, because pi-ai's chat replay cannot
   represent it.
 - Duplicate ids across gateways resolve to the first entry in `targets`.
+- A model marked unavailable stays enabled and callable: the badge means "the
+  gateway no longer advertises it", not "blocked". If the gateway really dropped
+  the id, a call returns its own error; the row is removed only by its trash
+  button.
 - The authenticated Zen listing is entitlement-filtered; the import mirrors what
   the account can call.
 
